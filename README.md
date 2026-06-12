@@ -9,7 +9,7 @@ A Claude Code plugin that lets Claude interact with [Things 3](https://culturedc
 - **Reads** query the local Things SQLite database directly (fast, no app interaction)
 - **Writes** go through AppleScript — the officially supported automation path for Things 3
 - **Checklists** use the Things URL scheme `add` command (no auth token needed)
-- **Safety**: auto DB snapshot before first write of the day + per-operation undo journal
+- **Safety**: gzipped DB snapshot taken before every write; `--expect-title` verification on all UUID-targeting writes
 
 ## Install
 
@@ -49,12 +49,16 @@ python3 /path/to/skill/bin/things <command> --help
 
 ## Safety
 
-Every write is logged. Before the first write of a session, the DB is auto-snapshotted.
+Every write takes a gzipped snapshot of the Things DB before making any change.
+If the snapshot fails, the write is aborted — no changes are made.
+
+UUID-targeting writes (`update`, `complete`, `cancel`, `reopen`, `trash`) require
+`--expect-title "Exact Title"`. The CLI verifies the title matches before mutating.
 
 ```bash
-python3 bin/things undo-session        # reverse today's writes
-python3 bin/things restore             # guided DB restore (Things Cloud aware)
 python3 bin/things list-backups        # see available snapshots
+python3 bin/things restore             # guided DB restore (Things Cloud aware)
+python3 bin/things history             # write audit log
 ```
 
 Backups live at `~/.things3-claude/` (not committed — contains personal data).

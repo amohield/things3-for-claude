@@ -5,7 +5,8 @@ Things 3 CLI — reads, writes, and safety commands.
 Usage: things <command> [options]
 
 All read commands print JSON to stdout.
-All write commands print the affected item(s) as JSON and log to the session journal.
+All write commands print the affected item(s) as JSON and log to the history file.
+UUID-targeting writes require --expect-title for safety verification.
 """
 
 import argparse
@@ -98,6 +99,8 @@ def build_parser():
 
     up = sub.add_parser("update", help="Update a to-do")
     up.add_argument("uuid")
+    up.add_argument("--expect-title", required=True, metavar="TITLE",
+                    help="Exact title of the item (required for safety verification)")
     up.add_argument("--title",        default=None)
     up.add_argument("--notes",        default=None)
     up.add_argument("--when",         default=None,
@@ -116,20 +119,26 @@ def build_parser():
     ]:
         cp = sub.add_parser(cmd, help=help_text)
         cp.add_argument("uuid")
+        cp.add_argument("--expect-title", required=True, metavar="TITLE",
+                        help="Exact title of the item (required for safety verification)")
 
     # ---- Safety commands ----
     sub.add_parser("backup",       help="Snapshot the Things DB to ~/.things3-claude/backups/")
-    sub.add_parser("list-backups", help="List available backups")
+    sub.add_parser("list-backups", help="List available snapshots")
 
     rp = sub.add_parser("restore", help="Print guided restore instructions")
     rp.add_argument("timestamp", nargs="?", default=None,
                     help="Backup timestamp to restore (default: most recent)")
 
-    us = sub.add_parser("undo-session", help="Reverse today's writes (or a given date's)")
-    us.add_argument("--date", default=None, metavar="YYYY-MM-DD",
-                    help="Session date to undo (default: today)")
+    hp = sub.add_parser("history", help="List write history")
+    hp.add_argument("--date", default=None, metavar="YYYY-MM-DD",
+                    help="Show history for a specific date (default: all)")
 
-    sub.add_parser("list-sessions", help="List available undo sessions")
+    pb = sub.add_parser("prune-backups", help="Prune old backup snapshots")
+    pb.add_argument("--keep", default=50, type=int, metavar="N",
+                    help="Minimum number of recent snapshots to keep (default: 50)")
+    pb.add_argument("--retention-days", default=7, type=int, metavar="DAYS",
+                    help="Always keep snapshots newer than this many days (default: 7)")
 
     return p
 
@@ -156,7 +165,7 @@ def main():
 
 
 def _dispatch(cmd, args):
-    from lib import reads, writes, backup, journal
+    from lib import reads, writes, backup, history
 
     # ---- Read ----
     if cmd == "inbox":
@@ -196,7 +205,6 @@ def _dispatch(cmd, args):
         if args.checklist and not args.notes_checklist:
             checklist = [c.strip() for c in args.checklist.split(";") if c.strip()]
         elif args.checklist and args.notes_checklist:
-            # Render checklist as markdown checkboxes appended to notes
             boxes = "\n".join(f"- [ ] {c.strip()}" for c in args.checklist.split(";") if c.strip())
             args.notes = (args.notes + "\n\n" + boxes).strip() if args.notes else boxes
         _out(writes.add_todo(
@@ -215,19 +223,21 @@ def _dispatch(cmd, args):
         add_tags = [t.strip() for t in args.add_tags.split(",")] if args.add_tags else None
         remove_tags = [t.strip() for t in args.remove_tags.split(",")] if args.remove_tags else None
         _out(writes.update(
-            uuid=args.uuid, title=args.title, notes=args.notes,
+            uuid=args.uuid,
+            expect_title=args.expect_title,
+            title=args.title, notes=args.notes,
             when=args.when, deadline=args.deadline,
             add_tags=add_tags, remove_tags=remove_tags,
             move_to=args.move_to,
         ))
     elif cmd == "complete":
-        _out(writes.complete(args.uuid))
+        _out(writes.complete(args.uuid, args.expect_title))
     elif cmd == "cancel":
-        _out(writes.cancel(args.uuid))
+        _out(writes.cancel(args.uuid, args.expect_title))
     elif cmd == "reopen":
-        _out(writes.reopen(args.uuid))
+        _out(writes.reopen(args.uuid, args.expect_title))
     elif cmd == "trash":
-        _out(writes.trash(args.uuid))
+        _out(writes.trash(args.uuid, args.expect_title))
 
     # ---- Safety ----
     elif cmd == "backup":
@@ -236,10 +246,11 @@ def _dispatch(cmd, args):
         _out(backup.list_backups())
     elif cmd == "restore":
         _out(backup.restore_instructions(args.timestamp))
-    elif cmd == "undo-session":
-        _out(writes.undo_session(date=args.date))
-    elif cmd == "list-sessions":
-        _out(journal.list_sessions())
+    elif cmd == "history":
+        _out(history.list_entries(date=args.date))
+    elif cmd == "prune-backups":
+        backup.prune(keep=args.keep, retention_days=args.retention_days)
+        _out({"pruned": True, "keep": args.keep, "retention_days": args.retention_days})
 
 
 if __name__ == "__main__":

@@ -1,17 +1,28 @@
-# Safety: Backup, Restore, and Undo
+# Safety: Snapshots, Restore, and Confirm-by-Content
 
-## Two layers of protection
+## How protection works
 
-1. **DB snapshot** — a consistent point-in-time copy of the entire Things database,
-   taken before the first write of each day. Full restore is guided (Things Cloud aware).
+Every write command takes a **gzipped snapshot** of the Things DB before mutating anything.
+If the snapshot fails for any reason, the write is aborted — no changes are made.
 
-2. **Operation-level undo journal** — every CLI write is logged with its pre-state.
-   `undo-session` replays the journal in reverse and issues compensating AppleScript
-   commands. Granular, sync-safe, and instant.
+This is the only safety layer. There is no per-operation undo or replay.
 
-Use the **undo journal** for everyday mistakes (wrong move, accidental complete).
-Use the **DB snapshot** when the journal can't help (many destructive changes, or
-changes made outside this CLI that you want to roll back).
+### Inverse-command correction (everyday mistakes)
+
+For most mistakes, issuing the inverse command is faster than restoring the DB:
+
+| Mistake | Fix |
+|---------|-----|
+| Accidentally completed | `reopen <UUID> --expect-title "..."` |
+| Cancelled by mistake | `reopen <UUID> --expect-title "..."` |
+| Filed to wrong project | `update <UUID> --expect-title "..." --move-to "Correct Project"` |
+| Wrong title | `update <UUID> --expect-title "Old Title" --title "Correct Title"` |
+| Trashed by mistake | Manual recovery in Things: Trash → right-click → Recover |
+
+### Break-glass DB restore (corruption or bad batch)
+
+Use the DB snapshot only when inverse commands can't help — e.g., after a bad bulk
+operation or DB corruption.
 
 ## Backup
 
@@ -19,14 +30,16 @@ changes made outside this CLI that you want to roll back).
 python3 "$SKILL_DIR/bin/things" backup
 ```
 
-- Creates a consistent snapshot using SQLite's online-backup API — **no app quit needed**.
-- Saved to `~/.things3-claude/backups/<timestamp>/main.sqlite`.
-- The first write of each day auto-triggers a backup if none exists for today.
-- Things also keeps its own daily backups in the container (`ThingsData-*/Backups/`).
+- Creates a consistent gzipped snapshot (`main.sqlite.gz`) using SQLite's online-backup API — **no app quit needed**.
+- Saved to `~/.things3-claude/backups/<timestamp>/main.sqlite.gz`.
+- Every write auto-triggers a snapshot. `backup` lets you take an explicit one any time.
 
 ```bash
 python3 "$SKILL_DIR/bin/things" list-backups
 ```
+
+Snapshots are retained for **at least 7 days, or the 50 most recent** — whichever set is larger.
+Run `prune-backups [--keep N]` to prune manually.
 
 ## Restore (guided — do NOT skip steps)
 
@@ -38,58 +51,49 @@ This prints step-by-step instructions. The short version:
 
 1. **Turn Things Cloud OFF** in Things → Settings → Things Cloud.
 2. **Quit Things** (Cmd+Q).
-3. **Copy backup file** over `Things Database.thingsdatabase/main.sqlite`.
+3. **Decompress and copy** the backup file over `main.sqlite`:
+   ```
+   gunzip -c '~/.things3-claude/backups/<ts>/main.sqlite.gz' > '/path/to/main.sqlite'
+   ```
 4. **Reopen Things**. Verify your data.
 5. If Things Cloud was ON: re-enable it. When prompted, choose
    **"Keep only the to-dos from this device"** — NOT "Keep to-dos from Things Cloud".
-6. If the restore looks wrong, reverse it: the current DB was backed up to
-   `<db-path>.before-restore` by the restore instructions.
+6. If the restore looks wrong: the current DB was backed up to `<db-path>.before-restore`.
 
 **The most common mistake:** reconnecting to Things Cloud and choosing the wrong option,
 which silently overwrites your restore with the cloud data.
 
-## Undo session
+## Confirm-by-content (`--expect-title`)
 
-```bash
-python3 "$SKILL_DIR/bin/things" undo-session
-python3 "$SKILL_DIR/bin/things" undo-session --date 2026-06-11  # specific day
-python3 "$SKILL_DIR/bin/things" list-sessions                   # available sessions
+Every UUID-targeting write (`update`, `complete`, `cancel`, `reopen`, `trash`) requires:
+
+```
+--expect-title "Exact item title"
 ```
 
-The journal is stored at `~/.things3-claude/sessions/YYYY-MM-DD.jsonl`.
-Each entry records: timestamp, operation type, UUID, pre-state (captured before the write).
+Before mutating, the CLI fetches the item and aborts if:
+- The UUID doesn't exist, or
+- The stored title doesn't match (compared trimmed, case-insensitive).
 
-### What undo can reverse
+The error message prints the actual stored title so you can see the discrepancy:
+```
+error: Title mismatch: --expect-title 'Buy milk' but item 'abc...' is titled 'Buy groceries'.
+Aborting; no changes made.
+```
 
-| Operation     | Compensating action |
-|--------------|---------------------|
-| `add-todo`   | trash the created item |
-| `add-project`| delete the created project |
-| `add-area`   | delete the created area |
-| `update`     | restore pre-state title, notes, when, tags, project/area |
-| `complete`   | reopen |
-| `cancel`     | reopen |
-| `reopen`     | re-complete or re-cancel (restores previous status) |
-| `trash`      | untrash and restore to previous project/area |
-
-### What undo cannot reverse
-
-- Checklist items created via URL scheme (the checklist is on the item; only the item can be trashed)
-- Changes made directly in the Things app (not via this CLI) — use DB restore for those
-- Tags added by Things automatically (e.g. auto-tag rules)
-
-The undo output reports anything that could not be reversed with a reason.
+This makes every Claude Code permission prompt legible (the title appears in the command)
+and guards against stale or wrong UUIDs.
 
 ## ~/.things3-claude/ layout
 
 ```
 ~/.things3-claude/
   backups/
-    2026-06-12T14-30-00-auto/
-      main.sqlite       ← DB snapshot
-      meta.json         ← timestamp, path, size
-  sessions/
-    2026-06-12.jsonl    ← write journal (one line per operation)
+    2026-06-12T14-30-00/
+      main.sqlite.gz    ← gzipped DB snapshot
+      meta.json         ← timestamp, reason, args, size
+  history/
+    2026-06-12.jsonl    ← append-only write log (one line per operation)
     2026-06-11.jsonl
 ```
 

@@ -28,9 +28,9 @@ def get_db_path() -> str:
 
 BASE_DIR = os.path.expanduser("~/.things3-claude")
 BACKUP_DIR = os.path.join(BASE_DIR, "backups")
-SESSION_DIR = os.path.join(BASE_DIR, "sessions")
+HISTORY_DIR = os.path.join(BASE_DIR, "history")
 
 
 def ensure_dirs() -> None:
     os.makedirs(BACKUP_DIR, exist_ok=True)
-    os.makedirs(SESSION_DIR, exist_ok=True)
+    os.makedirs(HISTORY_DIR, exist_ok=True)

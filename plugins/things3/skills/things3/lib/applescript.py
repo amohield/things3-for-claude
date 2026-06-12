@@ -17,13 +17,24 @@ def run(script: str) -> str:
 
 def esc(s: str) -> str:
     """Escape a string for AppleScript double-quoted context."""
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    return (s.replace("\\", "\\\\").replace('"', '\\"')
+             .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t"))
 
 
 def as_list_literal(items: list) -> str:
     """Convert Python list of strings to AppleScript list literal, e.g. {"a", "b"}."""
     quoted = ", ".join(f'"{esc(item)}"' for item in items)
     return "{" + quoted + "}"
+
+
+def _iso_to_as_date(iso: str) -> str:
+    """Convert a YYYY-MM-DD string to an AppleScript date literal. Raises ValueError on bad input."""
+    d = datetime.date.fromisoformat(iso)
+    months = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ]
+    return f'date "{months[d.month - 1]} {d.day}, {d.year}"'
 
 
 def as_date_expr(when: str) -> str:
@@ -40,15 +51,9 @@ def as_date_expr(when: str) -> str:
     if w == "tomorrow":
         return "((current date) + (1 * days))"
     if w in ("evening", "tonight"):
-        # Evening is a Things UI concept; scheduling for today is closest AS equivalent
         return "current date"
     try:
-        d = datetime.date.fromisoformat(when)
-        month_names = [
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December"
-        ]
-        return f'date "{month_names[d.month - 1]} {d.day}, {d.year}"'
+        return _iso_to_as_date(when)
     except ValueError:
         raise ValueError(
             f"Invalid --when value: {when!r}. "
@@ -59,12 +64,7 @@ def as_date_expr(when: str) -> str:
 def as_deadline_expr(deadline: str) -> str:
     """Map a YYYY-MM-DD deadline string to an AppleScript date expression."""
     try:
-        d = datetime.date.fromisoformat(deadline)
-        month_names = [
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December"
-        ]
-        return f'date "{month_names[d.month - 1]} {d.day}, {d.year}"'
+        return _iso_to_as_date(deadline)
     except ValueError:
         raise ValueError(f"Invalid --deadline value: {deadline!r}. Use YYYY-MM-DD.")
 
@@ -74,22 +74,26 @@ def as_deadline_expr(deadline: str) -> str:
 # ------------------------------------------------------------------
 
 def add_todo(title: str, notes: str = None, when: str = None,
-             deadline: str = None, tags: list = None, list_name: str = None) -> str:
-    """Create a to-do via AppleScript. Returns the new item's UUID."""
+             deadline: str = None, tags: list = None,
+             list_name: str = None, list_kind: str = None) -> str:
+    """Create a to-do via AppleScript. Returns the new item's UUID.
+
+    list_kind: 'project' or 'area' — required when list_name is set.
+    """
     lines = ['tell application "Things3"']
-    lines.append(f'    set newTodo to make new to do with properties {{name: "{esc(title)}"}}'
-    )
+    lines.append(f'    set newTodo to make new to do with properties {{name: "{esc(title)}"}}')
 
     if notes:
         lines.append(f'    set notes of newTodo to "{esc(notes)}"')
     if deadline:
         lines.append(f'    set due date of newTodo to {as_deadline_expr(deadline)}')
     if tags:
-        lines.append(f'    set tag names of newTodo to {as_list_literal(tags)}')
+        _ensure_tags(lines, tags)
+        lines.append(f'    set tag names of newTodo to "{esc(",".join(tags))}"')
     if when:
         _apply_when(lines, "newTodo", when)
     if list_name:
-        _move_to_list(lines, "newTodo", list_name)
+        _move_to_list(lines, "newTodo", list_name, list_kind or "project")
 
     lines.append('    return id of newTodo')
     lines.append('end tell')
@@ -133,9 +137,14 @@ def add_area(title: str) -> str:
 
 def update_todo(uuid: str, title: str = None, notes: str = None,
                 when: str = None, deadline: str = None,
-                add_tags: list = None, remove_tags: list = None,
-                move_to: str = None) -> None:
-    """Update an existing to-do via AppleScript."""
+                add_tags: list = None, set_tags: list = None,
+                move_to: str = None, move_to_kind: str = None) -> None:
+    """Update an existing to-do via AppleScript.
+
+    add_tags: append these tags (auto-created if missing).
+    set_tags: replace tag names entirely with this list (used by remove_tags logic in writes.py).
+    move_to_kind: 'project' or 'area' — required when move_to is set.
+    """
     lines = ['tell application "Things3"']
     lines.append(f'    set theTodo to to do id "{esc(uuid)}"')
 
@@ -149,25 +158,25 @@ def update_todo(uuid: str, title: str = None, notes: str = None,
         else:
             lines.append(f'    set due date of theTodo to {as_deadline_expr(deadline)}')
     if add_tags:
+        _ensure_tags(lines, add_tags)
+        add_str = esc(",".join(add_tags))
         lines.append(
-            f'    set tag names of theTodo to (tag names of theTodo) & {as_list_literal(add_tags)}'
+            f'    if (tag names of theTodo) is "" then\n'
+            f'        set tag names of theTodo to "{add_str}"\n'
+            f'    else\n'
+            f'        set tag names of theTodo to (tag names of theTodo) & ",{add_str}"\n'
+            f'    end if'
         )
-    if remove_tags:
-        remove_set = as_list_literal(remove_tags)
-        lines.append(
-            f'    set currentTags to tag names of theTodo\n'
-            f'    set newTags to {{}}\n'
-            f'    repeat with t in currentTags\n'
-            f'        if {remove_set} does not contain (t as text) then\n'
-            f'            set newTags to newTags & {{t as text}}\n'
-            f'        end if\n'
-            f'    end repeat\n'
-            f'    set tag names of theTodo to newTags'
-        )
+    if set_tags is not None:
+        if set_tags:
+            _ensure_tags(lines, set_tags)
+            lines.append(f'    set tag names of theTodo to "{esc(",".join(set_tags))}"')
+        else:
+            lines.append('    set tag names of theTodo to ""')
     if when is not None:
         _apply_when(lines, "theTodo", when)
     if move_to is not None:
-        _move_to_list(lines, "theTodo", move_to)
+        _move_to_list(lines, "theTodo", move_to, move_to_kind or "project")
 
     lines.append('end tell')
     run("\n".join(lines))
@@ -206,21 +215,18 @@ def trash_todo(uuid: str) -> None:
     )
 
 
-def untrash_todo(uuid: str, move_to: str = None) -> None:
-    """Restore a trashed to-do, optionally to a named project/area."""
-    lines = ['tell application "Things3"']
-    lines.append(f'    set theTodo to to do id "{esc(uuid)}"')
-    if move_to:
-        _move_to_list(lines, "theTodo", move_to)
-    else:
-        lines.append('    move theTodo to list "Anytime"')
-    lines.append('end tell')
-    run("\n".join(lines))
-
-
 # ------------------------------------------------------------------
 # Internal helpers
 # ------------------------------------------------------------------
+
+def _ensure_tags(lines: list, tags: list) -> None:
+    """Emit AppleScript to create any tags that don't already exist."""
+    for tag in tags:
+        lines.append(
+            f'    if not (exists tag named "{esc(tag)}") then '
+            f'make new tag with properties {{name:"{esc(tag)}"}}'
+        )
+
 
 def _apply_when(lines: list, var: str, when: str) -> None:
     """Append AppleScript lines to schedule `var` according to `when`."""
@@ -235,16 +241,13 @@ def _apply_when(lines: list, var: str, when: str) -> None:
             lines.append(f'    schedule {var} for {date_expr}')
 
 
-def _move_to_list(lines: list, var: str, list_name: str) -> None:
-    """Append AppleScript lines to move `var` to a named project or area."""
-    lines.append(
-        f'    try\n'
-        f'        move {var} to first project whose name is "{esc(list_name)}"\n'
-        f'    on error\n'
-        f'        try\n'
-        f'            move {var} to first area whose name is "{esc(list_name)}"\n'
-        f'        on error\n'
-        f'            -- list not found; leave item in current location\n'
-        f'        end try\n'
-        f'    end try'
-    )
+def _move_to_list(lines: list, var: str, list_name: str, kind: str) -> None:
+    """Append AppleScript to file `var` under a named project or area.
+
+    kind must be 'project' or 'area' — resolved by writes.py before this is called,
+    so no fallback try/on-error needed here.
+    """
+    if kind == "project":
+        lines.append(f'    set project of {var} to project named "{esc(list_name)}"')
+    else:
+        lines.append(f'    set area of {var} to area named "{esc(list_name)}"')

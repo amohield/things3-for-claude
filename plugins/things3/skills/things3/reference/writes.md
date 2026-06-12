@@ -24,13 +24,31 @@ require an auth token.
 | `reopen` | `set status of to do id "UUID" to open` |
 | `trash` | `delete to do id "UUID"` (moves to Trash; recoverable) |
 
+## String escaping
+
+All string values are passed through `esc()` before embedding in AppleScript double-quoted
+strings. It handles: backslash, double-quote, newline (`\n`), carriage return (`\r`), and
+tab (`\t`). Multi-line notes round-trip correctly.
+
+## Tag pre-creation
+
+Things' `set tag names` does **not** auto-create tags — assigning an unknown tag silently
+does nothing. The CLI emits AppleScript to create any missing tags before setting them:
+
+```applescript
+if not (exists tag named "newtag") then make new tag with properties {name:"newtag"}
+set tag names of newTodo to {"newtag"}
+```
+
+This applies to both `add-todo --tags` and `update --add-tags`.
+
 ## URL scheme: native checklists
 
 When `--checklist "item1;item2"` is passed to `add-todo`, the CLI:
 1. Notes the current timestamp.
 2. Opens `things:///add?title=...&checklist-items=item1%0aitem2&...` via `open`.
 3. Things briefly takes focus to process the URL.
-4. Waits 2 seconds, then queries the DB for the newest to-do with that title.
+4. Polls the DB every 250ms for up to 5 seconds until the new item's UUID appears.
 5. Returns the recovered UUID.
 
 **Things may flash to focus briefly** during checklist creation. This is unavoidable
