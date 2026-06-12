@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""
+Things 3 CLI — reads, writes, and safety commands.
+
+Usage: things <command> [options]
+
+All read commands print JSON to stdout.
+All write commands print the affected item(s) as JSON and log to the session journal.
+"""
+
+import argparse
+import json
+import os
+import sys
+
+# Wire up SKILL_DIR so that lib.* and vendor things.* imports work
+_BIN_DIR = os.path.dirname(os.path.realpath(__file__))
+SKILL_DIR = os.path.dirname(_BIN_DIR)
+sys.path.insert(0, SKILL_DIR)
+sys.path.insert(0, os.path.join(SKILL_DIR, "vendor"))
+
+
+def _out(obj):
+    print(json.dumps(obj, default=str, indent=2))
+
+
+def _err(msg, code=1):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ------------------------------------------------------------------
+# Parser
+# ------------------------------------------------------------------
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="things",
+        description="Interact with Things 3 from the command line.",
+    )
+    sub = p.add_subparsers(dest="command", metavar="<command>")
+    sub.required = True
+
+    # ---- Read commands ----
+    sub.add_parser("inbox",    help="List Inbox items")
+    sub.add_parser("today",    help="List Today items")
+    sub.add_parser("upcoming", help="List Upcoming items")
+    sub.add_parser("anytime",  help="List Anytime items")
+    sub.add_parser("someday",  help="List Someday items")
+    sub.add_parser("logbook",    help="List Logbook (completed + canceled)")
+    sub.add_parser("counts",     help="Count items in each list")
+    sub.add_parser("list-trash", help="List Trash items")
+
+    tod = sub.add_parser("todos", help="List to-dos with optional filters")
+    tod.add_argument("--project", metavar="UUID", help="Filter by project UUID")
+    tod.add_argument("--area",    metavar="UUID", help="Filter by area UUID")
+    tod.add_argument("--tag",     metavar="TAG",  help="Filter by tag name")
+    tod.add_argument("--status",  choices=["incomplete", "completed", "canceled"],
+                     default="incomplete")
+
+    proj = sub.add_parser("projects", help="List projects")
+    proj.add_argument("--area", metavar="UUID", help="Filter by area UUID")
+
+    sub.add_parser("areas", help="List all areas")
+    sub.add_parser("tags",  help="List all tags")
+
+    gp = sub.add_parser("get", help="Get full detail for a single item by UUID")
+    gp.add_argument("uuid")
+
+    sp = sub.add_parser("search", help="Full-text search over titles and notes")
+    sp.add_argument("query")
+
+    # ---- Write commands ----
+    at = sub.add_parser("add-todo", help="Create a new to-do")
+    at.add_argument("--title",    required=True)
+    at.add_argument("--notes",    default=None)
+    at.add_argument("--when",     default=None,
+                    metavar="today|tomorrow|evening|anytime|someday|YYYY-MM-DD")
+    at.add_argument("--deadline", default=None, metavar="YYYY-MM-DD")
+    at.add_argument("--tags",     default=None, metavar="tag1,tag2",
+                    help="Comma-separated tag names (auto-created if new)")
+    at.add_argument("--list",     default=None, dest="list_name",
+                    metavar="NAME", help="Project or area name to file into")
+    at.add_argument("--checklist", default=None, metavar="item1;item2",
+                    help="Native checklist items, separated by semicolons")
+    at.add_argument("--notes-checklist", action="store_true",
+                    help="Use markdown checkboxes in notes instead of native checklist")
+
+    ap = sub.add_parser("add-project", help="Create a new project")
+    ap.add_argument("--title",  required=True)
+    ap.add_argument("--area",   default=None, metavar="NAME")
+    ap.add_argument("--notes",  default=None)
+    ap.add_argument("--when",   default=None,
+                    metavar="today|tomorrow|YYYY-MM-DD")
+
+    aa = sub.add_parser("add-area", help="Create a new area")
+    aa.add_argument("--title", required=True)
+
+    up = sub.add_parser("update", help="Update a to-do")
+    up.add_argument("uuid")
+    up.add_argument("--title",        default=None)
+    up.add_argument("--notes",        default=None)
+    up.add_argument("--when",         default=None,
+                    metavar="today|tomorrow|evening|anytime|someday|YYYY-MM-DD")
+    up.add_argument("--deadline",     default=None, metavar="YYYY-MM-DD|\"\"")
+    up.add_argument("--add-tags",     default=None, metavar="tag1,tag2")
+    up.add_argument("--remove-tags",  default=None, metavar="tag1,tag2")
+    up.add_argument("--move-to",      default=None, metavar="NAME",
+                    help="Project or area name to move to")
+
+    for cmd, help_text in [
+        ("complete", "Mark a to-do as complete"),
+        ("cancel",   "Mark a to-do as canceled"),
+        ("reopen",   "Reopen a completed or canceled to-do"),
+        ("trash",    "Move a to-do to Trash"),
+    ]:
+        cp = sub.add_parser(cmd, help=help_text)
+        cp.add_argument("uuid")
+
+    # ---- Safety commands ----
+    sub.add_parser("backup",       help="Snapshot the Things DB to ~/.things3-claude/backups/")
+    sub.add_parser("list-backups", help="List available backups")
+
+    rp = sub.add_parser("restore", help="Print guided restore instructions")
+    rp.add_argument("timestamp", nargs="?", default=None,
+                    help="Backup timestamp to restore (default: most recent)")
+
+    us = sub.add_parser("undo-session", help="Reverse today's writes (or a given date's)")
+    us.add_argument("--date", default=None, metavar="YYYY-MM-DD",
+                    help="Session date to undo (default: today)")
+
+    sub.add_parser("list-sessions", help="List available undo sessions")
+
+    return p
+
+
+# ------------------------------------------------------------------
+# Dispatch
+# ------------------------------------------------------------------
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+    cmd = args.command
+
+    try:
+        _dispatch(cmd, args)
+    except FileNotFoundError as e:
+        _err(str(e))
+    except ValueError as e:
+        _err(str(e))
+    except RuntimeError as e:
+        _err(str(e))
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+def _dispatch(cmd, args):
+    from lib import reads, writes, backup, journal
+
+    # ---- Read ----
+    if cmd == "inbox":
+        _out(reads.inbox())
+    elif cmd == "today":
+        _out(reads.today())
+    elif cmd == "upcoming":
+        _out(reads.upcoming())
+    elif cmd == "anytime":
+        _out(reads.anytime())
+    elif cmd == "someday":
+        _out(reads.someday())
+    elif cmd == "logbook":
+        _out(reads.logbook())
+    elif cmd == "list-trash":
+        _out(reads.trash())
+    elif cmd == "counts":
+        _out(reads.counts())
+    elif cmd == "todos":
+        _out(reads.todos(project=args.project, area=args.area,
+                         tag=args.tag, status=args.status))
+    elif cmd == "projects":
+        _out(reads.projects(area=args.area))
+    elif cmd == "areas":
+        _out(reads.areas())
+    elif cmd == "tags":
+        _out(reads.tags())
+    elif cmd == "get":
+        _out(reads.get(args.uuid))
+    elif cmd == "search":
+        _out(reads.search(args.query))
+
+    # ---- Writes ----
+    elif cmd == "add-todo":
+        tags = [t.strip() for t in args.tags.split(",")] if args.tags else None
+        checklist = None
+        if args.checklist and not args.notes_checklist:
+            checklist = [c.strip() for c in args.checklist.split(";") if c.strip()]
+        elif args.checklist and args.notes_checklist:
+            # Render checklist as markdown checkboxes appended to notes
+            boxes = "\n".join(f"- [ ] {c.strip()}" for c in args.checklist.split(";") if c.strip())
+            args.notes = (args.notes + "\n\n" + boxes).strip() if args.notes else boxes
+        _out(writes.add_todo(
+            title=args.title, notes=args.notes, when=args.when,
+            deadline=args.deadline, tags=tags,
+            list_name=args.list_name, checklist=checklist,
+        ))
+    elif cmd == "add-project":
+        _out(writes.add_project(
+            title=args.title, area=args.area,
+            notes=args.notes, when=args.when,
+        ))
+    elif cmd == "add-area":
+        _out(writes.add_area(title=args.title))
+    elif cmd == "update":
+        add_tags = [t.strip() for t in args.add_tags.split(",")] if args.add_tags else None
+        remove_tags = [t.strip() for t in args.remove_tags.split(",")] if args.remove_tags else None
+        _out(writes.update(
+            uuid=args.uuid, title=args.title, notes=args.notes,
+            when=args.when, deadline=args.deadline,
+            add_tags=add_tags, remove_tags=remove_tags,
+            move_to=args.move_to,
+        ))
+    elif cmd == "complete":
+        _out(writes.complete(args.uuid))
+    elif cmd == "cancel":
+        _out(writes.cancel(args.uuid))
+    elif cmd == "reopen":
+        _out(writes.reopen(args.uuid))
+    elif cmd == "trash":
+        _out(writes.trash(args.uuid))
+
+    # ---- Safety ----
+    elif cmd == "backup":
+        _out(backup.create_backup())
+    elif cmd == "list-backups":
+        _out(backup.list_backups())
+    elif cmd == "restore":
+        _out(backup.restore_instructions(args.timestamp))
+    elif cmd == "undo-session":
+        _out(writes.undo_session(date=args.date))
+    elif cmd == "list-sessions":
+        _out(journal.list_sessions())
+
+
+if __name__ == "__main__":
+    main()

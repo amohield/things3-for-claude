@@ -1,0 +1,9 @@
+{
+  "name": "things3",
+  "description": "Interact with Things 3 from Claude Code: inbox grooming, GTD weekly review, project management, and safe bulk operations with backup/undo support.",
+  "version": "0.1.0",
+  "author": {
+    "name": "amohield",
+    "url": "https://github.com/amohield/things3-for-claude"
+  }
+}

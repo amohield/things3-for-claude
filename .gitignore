@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Local secrets / personal data (NEVER commit these)
+*.local.json
+*.token
+.env
+.envrc
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Things3-claude runtime data (personal; lives outside the repo anyway)
+# Listed here as a reminder — these paths are under ~/.things3-claude/
+# backups/
+# sessions/

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/.claude-plugin/schema/marketplace.schema.json",
+  "name": "things3-for-claude",
+  "description": "Claude Code plugins for Things 3 — inbox grooming, weekly GTD review, and safe task management with backup/undo.",
+  "owner": {
+    "name": "amohield",
+    "url": "https://github.com/amohield/things3-for-claude"
+  },
+  "plugins": [
+    {
+      "name": "things3",
+      "displayName": "Things 3",
+      "description": "Interact with Things 3 from Claude Code. Reads via local SQLite, writes via AppleScript. Includes inbox grooming, GTD weekly review, and backup/undo safety.",
+      "version": "0.1.0",
+      "category": "productivity",
+      "author": {
+        "name": "amohield",
+        "url": "https://github.com/amohield/things3-for-claude"
+      },
+      "source": "./plugins/things3",
+      "keywords": ["things3", "gtd", "tasks", "productivity", "mac"]
+    }
+  ]
+}
